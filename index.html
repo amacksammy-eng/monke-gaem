@@ -25,18 +25,19 @@ button:disabled{opacity:.5}
 <canvas id="c"></canvas><div id="tint"></div><div id="hud"></div>
 <div id="touch"><div id="joy"><div id="knob"></div></div><div id="jumpb">JUMP</div></div>
 <div id="menu"><div class="card">
-<h1>🦍 Gorilla Tag</h1>
+<h1>🦍 Gorilla Tag <small style="font-size:12px;opacity:.6">online build v2</small></h1>
 <p>Infection tag: one gorilla starts <b style="color:#e53935">infected</b> (red). Touch others to infect them. Last gorilla standing wins; then a new round starts.</p>
 <ul><li><b>VR:</b> push off the ground, trees and rocks with your hands to run, climb and leap.</li>
 <li><b>PC:</b> WASD move · mouse look (click to capture) · Space jump · Shift sprint.</li>
 <li><b>Phone:</b> left thumb moves, right thumb looks, JUMP button.</li></ul>
-<p id="net">Connecting to the arena…</p><div style="display:flex;gap:8px"><input id="code" placeholder="Room code (optional)" maxlength="16" style="flex:1;min-width:0;padding:10px;border-radius:10px;border:1px solid #888;background:transparent;color:inherit;font:inherit"><button id="joinb" style="width:auto;margin:0">Join</button></div>
+<p id="net">Connecting to the arena…</p><div style="display:flex;gap:8px"><input id="code" placeholder="Room code (blank = public lobby)" maxlength="16" style="flex:1;min-width:0;padding:10px;border-radius:10px;border:1px solid #888;background:transparent;color:inherit;font:inherit"><button id="joinb" style="width:auto;margin:0">Join</button></div>
 <button id="play">Play on PC / Phone</button>
 <button id="vr" disabled>Checking for VR…</button>
 <p id="msg"></p></div></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/utils/SkeletonUtils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const T=THREE,$=id=>document.getElementById(id);
 const renderer=new T.WebGLRenderer({canvas:$("c"),antialias:true});
@@ -168,7 +169,7 @@ function send(){if(!room||time-lastSend<.066)return;lastSend=time;let h,l,r,yw;
  room.presence({h:R(h),l:R(l),r:R(r),yw:+yw.toFixed(2),it:me.it?1:0,ov:over>0?1:0,tg:me.tg,tq:me.tq}).catch(()=>{})}
 function hud(){if(time-lastHud<.4)return;lastHud=time;
  let st,l2;
- if(!humans){st="⏳ Waiting for players…";l2=room?"Share this link to play together":"Solo – multiplayer unavailable here"}
+ if(!humans){st="⏳ Waiting for players…";l2=room?"Share this link and room code to play together":$("net").textContent}
  else if(over>0){st="🏁 Round over! Next round in "+Math.ceil(over)+"s";l2="Best survival: "+best.toFixed(0)+"s"}
  else{st=me.it?"🔴 INFECTED – tag everyone!":"🟢 Run! Don’t get tagged";l2="Infected "+infected+"/"+total+" · Survived "+surv.toFixed(0)+"s · Best "+best.toFixed(0)+"s"}
  $("hud").innerHTML=st+"<br>"+l2+"<br>Players: "+total;$("tint").style.opacity=me.it?1:0;
@@ -211,20 +212,44 @@ const GLB_B64="Z2xURgIAAAAchgwANAwFAEpTT057ImFzc2V0Ijp7ImdlbmVyYXRvciI6Iktocm9ub
 (function(){const done=()=>{modelDone=true;if(MODEL){selfAv=mkAvatar(new T.Color(1,1,1));selfAv.g.visible=false;ctrls.forEach(c=>c.userData.m.visible=false)}};
  try{const b=atob(GLB_B64),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);
   new T.GLTFLoader().parse(u.buffer,"",gl=>{MODEL=gl.scene;done()},e=>{console.error(e);done()})}catch(e){console.error(e);done()}})();
-// ---------- multiplayer (Gorilla Tag style rooms) ----------
-let lobby=null,cur=null,unsub=null;
-function applyPeers(ch){peers=ch.peers;const m=peers.find(p=>p.isMe&&p.sameTab);if(m)myPeer=m.peer}
-async function connect(code){
- if(!lobby)return;
- if(room){try{await room.presence({h:null,l:null,r:null,it:null,tg:null,ov:null})}catch(e){}}
- if(unsub){unsub();unsub=null}if(cur){try{await cur.leave()}catch(e){}cur=null}
- peers=[];myPeer=null;me.it=false;over=0;noIt=0;for(const k in seen)delete seen[k];
- try{if(code){cur=await lobby.join(code);room=cur}else room=lobby;
-  unsub=room.onPeers(applyPeers,()=>{room=null;peers=[];$("net").textContent="Lost the connection to the arena – reload to rejoin."});
-  $("net").textContent="Room: "+(code?code.toUpperCase():"public lobby")+" – friends who open this link"+(code?" and enter this code":"")+" join you."}
- catch(e){room=null;$("net").textContent="Couldn’t join that room."}}
-(async()=>{try{lobby=window.claude&&await claude.use("room")}catch(e){lobby=null}
- if(!lobby){$("net").textContent="Multiplayer isn’t available in this view – open the link while signed in to claude.ai to play with others.";$("joinb").disabled=true;return}
- connect("")})();
+// ---------- multiplayer (PeerJS / WebRTC – works on any static host) ----------
+// The first player to claim a room code becomes the host; everyone else connects to the host,
+// who relays every player's position to all the others.
+const pid=Math.random().toString(36).slice(2,8);myPeer=pid;
+let myP={},peer=null,hostConn=null,clients=new Map(),snap={},role="",curCode="lobby",netGen=0,lastSnap=0,retry=0;
+const shim={presence(patch){for(const k in patch){if(patch[k]===null||patch[k]===undefined)delete myP[k];else myP[k]=patch[k]}return Promise.resolve()}};
+function setPeers(map){const arr=[{peer:pid,isMe:true,sameTab:true,presence:myP}];for(const id in map)if(id!==pid)arr.push({peer:id,isMe:false,presence:map[id]});peers=arr}
+function teardown(){if(retry){clearTimeout(retry);retry=0}clients.forEach(c=>{try{c.close()}catch(e){}});clients=new Map();hostConn=null;if(peer){try{peer.destroy()}catch(e){}peer=null}role="";room=null;snap={};peers=[]}
+function status(t){$("net").textContent=t}
+function netFail(err){role="";room=null;status("Can’t reach the multiplayer server ("+(err&&err.type||err)+"). Retrying…");if(!retry)retry=setTimeout(()=>{retry=0;connect(curCode)},4000)}
+function reconnectSoon(gen){if(gen!==netGen||retry)return;role="";room=null;status("Reconnecting…");retry=setTimeout(()=>{retry=0;connect(curCode)},400+Math.random()*1200)}
+function connect(code){
+ if(typeof Peer==="undefined"){status("Multiplayer library failed to load (PeerJS blocked?) – try another network or reload.");return}
+ code=(code||"lobby");curCode=code;const gen=++netGen;teardown();
+ me.it=false;over=0;noIt=0;for(const k in seen)delete seen[k];
+ status("Connecting to room "+code.toUpperCase()+"…");const hostId="gorillatag-v1-"+code;
+ const p=new Peer(hostId);peer=p;
+ p.on("open",()=>{if(gen!==netGen)return;role="host";room=shim;status("Room "+code.toUpperCase()+" – you’re the host. Friends enter this code to join you.")});
+ p.on("connection",c=>{if(gen!==netGen)return;
+  c.on("data",m=>{if(!m||m.t!=="p"||!m.id)return;if(!snap[m.id]&&Object.keys(snap).length>=12)return;c._pid=m.id;clients.set(m.id,c);snap[m.id]={d:m.d||{},t:performance.now()}});
+  c.on("close",()=>{if(c._pid&&clients.get(c._pid)===c){clients.delete(c._pid);delete snap[c._pid]}});c.on("error",()=>{})});
+ p.on("disconnected",()=>{try{p.reconnect()}catch(e){}});
+ p.on("error",err=>{if(gen!==netGen)return;
+  if(err.type==="unavailable-id"){try{p.destroy()}catch(e){}joinAsClient(code,gen)}
+  else if(role==="")netFail(err)})}
+function joinAsClient(code,gen){
+ const p=new Peer();peer=p;
+ p.on("open",()=>{if(gen!==netGen)return;const c=p.connect("gorillatag-v1-"+code,{serialization:"json"});hostConn=c;
+  c.on("open",()=>{if(gen!==netGen)return;role="client";room=shim;lastSnap=performance.now();status("Room "+code.toUpperCase()+" – connected.")});
+  c.on("data",m=>{if(m&&m.t==="s"){lastSnap=performance.now();setPeers(m.p)}});
+  c.on("close",()=>reconnectSoon(gen));c.on("error",()=>reconnectSoon(gen));
+  setTimeout(()=>{if(gen===netGen&&role==="")reconnectSoon(gen)},9000)});
+ p.on("error",err=>{if(gen!==netGen)return;if(err.type==="peer-unavailable")reconnectSoon(gen);else netFail(err)})}
+setInterval(()=>{const now=performance.now();
+ if(role==="host"){for(const id in snap)if(id!==pid&&now-snap[id].t>4000){delete snap[id];const c=clients.get(id);if(c){try{c.close()}catch(e){}clients.delete(id)}}
+  snap[pid]={d:{...myP},t:now};const out={};for(const id in snap)out[id]=snap[id].d;setPeers(out);
+  const msg={t:"s",p:out};clients.forEach(c=>{if(c.open)c.send(msg)})}
+ else if(role==="client"){if(hostConn&&hostConn.open)hostConn.send({t:"p",id:pid,d:myP});if(now-lastSnap>6000)reconnectSoon(netGen)}},66);
 $("joinb").onclick=()=>{const c=$("code").value.toLowerCase().replace(/[^a-z0-9]/g,"").slice(0,16);$("code").value=c;connect(c)};
+connect("");
 </script></body></html>
