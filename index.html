@@ -36,8 +36,8 @@ button,#name,#jump,#go,#flatGo,#menuBtn{color:#fff!important}
 </head>
 <body>
 <button id="menuBtn" aria-expanded="false">Menu</button>
-<div id="menu" hidden><label>Name <input id="name" maxlength="12" autocomplete="off" placeholder="Your name"></label><div id="colors"></div></div>
-<div id="start"><h2>Monke Baseplate</h2><button id="go" disabled>Play in VR</button><button id="flatGo">Play on PC / Mobile</button><p id="vrNote">Checking for a headset…</p></div>
+<div id="menu" hidden><label>Name <input id="name" maxlength="12" autocomplete="off" placeholder="Your name"></label><div id="colors"></div><button id="micBtn">Mic: off</button></div>
+<div id="start"><h2>Monke Baseplate</h2><button id="go" disabled>Play in VR</button><button id="flatGo">Play on PC / Mobile</button><button id="micStart">Mic: off</button><p id="vrNote">Checking for a headset…</p></div>
 <div id="ui"><h1>Monke Baseplate</h1><p id="msg">WASD to move, Space to jump, Shift to run. Click to lock the mouse, Esc to free it.</p><p id="who">Connecting to other players…</p></div>
 <div id="pad"><div id="stick"><div id="knob"></div></div><button id="jump">Jump</button></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -130,14 +130,20 @@ function loadMonke(group,done){new THREE.GLTFLoader().parse(bytes.buffer,'',gltf
     a.grip=basis(V(0,0,-1),V(0,1,0)).multiply(basis(bone('f_middle_01_'+S).position,bone('thumb_01_'+S).position).invert());
     const f=bone('f_index_01_'+S).position.clone().normalize(),t=bone('thumb_01_'+S).position;
     const palm=f.clone().cross(t).normalize().multiplyScalar(-side);
-    a.fingers=[['f_index',1.2,1.4,1.2],['f_middle',1.2,1.4,1.2],['thumb',.5,.8,.8]].map(([name,...max])=>{
+    a.fingers=[['f_index',1.2,1.4,1.2],['f_middle',1.2,1.4,1.2],['thumb',.7,1,1]].map(([name,...max])=>{
       const joints=[1,2,3].map(n=>bone(name+'_0'+n+'_'+S));
       const along=V(0,1,0).applyQuaternion(joints[0].quaternion);
-      const axis=along.cross(name==='thumb'?palm.clone().addScaledVector(f,.3):palm).normalize();
+      let axis;
+      if(name==='thumb')axis=along.cross(palm.clone().addScaledVector(f,.3)).normalize();
+      else{
+        axis=bone('f_index_01_'+S).position.clone().sub(bone('f_middle_01_'+S).position).normalize();
+        if(axis.clone().cross(along).dot(palm)<0)axis.negate();
+      }
       const rel=new THREE.Quaternion();
       return joints.map((b,i)=>{rel.multiply(b.quaternion);return{bone:b,rest:b.quaternion.clone(),max:max[i],axis:axis.clone().applyQuaternion(rel.clone().invert())}});
     });a.rest=[a.u,a.l,a.w].map(b=>b.quaternion.clone());return a};
   setupFur(meshes);
+  head.userData.rel=wq(group).invert().multiply(wq(head));
   done({head,meshes,arms:{
     left:arm('upper_arm.L','forearm.L','hand.L',-1,'L'),
     right:arm('upper_arm.R','forearm.R','hand.R',1,'R')}});
@@ -176,6 +182,9 @@ function pose_arms(){
 // screen play (PC and phone): move the body, animate the arms
 const myCurl=[0,0,0,0,0,0]; // left index, middle, thumb, then right
 function curl(a,v){a.fingers.forEach((joints,i)=>joints.forEach(j=>j.bone.quaternion.copy(j.rest).multiply(new THREE.Quaternion().setFromAxisAngle(j.axis,j.max*v[i]))))}
+const myLook=new THREE.Quaternion();let bodyYaw=0;
+const turnTo=(from,to)=>Math.atan2(Math.sin(to-from),Math.cos(to-from));
+function turnHead(r,q){setWorldQ(r.head,q.clone().multiply(r.head.userData.rel))}
 function reach(a,target,group=avatar){
   [a.u,a.l,a.w].forEach((b,i)=>b.quaternion.copy(a.rest[i]));a.u.updateMatrixWorld(true);
   const s=wp(a.u),A=s.distanceTo(wp(a.l)),B=wp(a.l).distanceTo(wp(a.w));
@@ -216,6 +225,9 @@ function flat(dt,t){
   lean+=((grounded?-.12*walk-.3*land:-.35*u)-lean)*(1-Math.exp(-14*dt));
   avatar.rotation.set(lean,facing,0,'YXZ');
   avatar.updateMatrixWorld(true);
+  const neck=turnTo(facing,yaw),turn=Math.abs(neck)<2.2?THREE.MathUtils.clamp(neck,-1.2,1.2):0;
+  myLook.slerp(new THREE.Quaternion().setFromEuler(new THREE.Euler(THREE.MathUtils.clamp(.35-pitch,-.7,.4),facing+turn,0,'YXZ')),1-Math.exp(-12*dt));
+  if(rigged)turnHead(rigged,myLook);
   if(rigged)for(const a of Object.values(rigged.arms)){
     const o=a.side>0?Math.PI:0;
     const goal=grounded?V(a.side*.28,.14+Math.max(0,Math.cos(phase+o))*.24*walk,-.3-Math.sin(phase+o)*.3*walk)
@@ -367,6 +379,7 @@ function peerRoom(name){
     api.host=asHost;
   }
   const api={
+    get peer(){return peer},
     presence({m}){conns.forEach(c=>send(c,api.host?{id:name,m}:{m}));return Promise.resolve()},
     peers(){
       const out=[];
@@ -386,7 +399,7 @@ function network(t,dt){
   if(t-lastSend>50){
     lastSend=t;avatar.updateMatrixWorld(true);
     const arm=a=>round([...wp(a.w).toArray(),...wq(a.w).toArray()]);
-    room.presence({m:{p:round(avatar.position.toArray()),q:round(avatar.quaternion.toArray()),c:colorIndex,n:myName,f:round(myCurl),l:arm(rigged.arms.left),r:arm(rigged.arms.right)}}).catch(()=>{});
+    room.presence({m:{p:round(avatar.position.toArray()),q:round(avatar.quaternion.toArray()),c:colorIndex,n:myName,h:round(myLook.toArray()),f:round(myCurl),l:arm(rigged.arms.left),r:arm(rigged.arms.right)}}).catch(()=>{});
   }
   const here=new Set();
   for(const peer of room.peers()){
@@ -411,6 +424,10 @@ function network(t,dt){
       setWorldQ(a.w,new THREE.Quaternion().fromArray(m[key],3));
       if(nums(m.f,6))curl(a,m.f.slice(key==='l'?0:3).map(v=>THREE.MathUtils.clamp(v,0,1)));
     }
+  }
+  for(const peer of room.peers()){
+    const o=others.get(peer.peer),h=peer.presence.m?.h;
+    if(o?.rig&&nums(h,4)){o.head??=new THREE.Quaternion().fromArray(h);turnHead(o.rig,o.head.slerp(new THREE.Quaternion().fromArray(h),1-Math.exp(-18*dt)))}
   }
   for(const[id,o]of others)if(!here.has(id)){scene.remove(o.group);others.delete(id)}
   const text=here.size?`${here.size+1} monkes here`:'Only you here so far.';
@@ -461,8 +478,10 @@ const buttons=[]; // every clickable rectangle on the VR panel
 COLORS.forEach((c,i)=>buttons.push({x:i*64+4,y:84,w:56,h:56,fill:c[1],run:()=>setColor(i)}));
 ['1234567890','QWERTYUIOP','ASDFGHJKL','ZXCVBNM'].forEach((row,r)=>[...row].forEach((ch,i)=>
   buttons.push({x:(512-row.length*51)/2+i*51+2,y:164+r*66,w:47,h:60,label:ch,run:()=>setName(myName+ch)})));
-[['Space',6,()=>setName(myName+' ')],['Delete',176,()=>setName(myName.slice(0,-1))],['Close',346,()=>panel.visible=false]]
-  .forEach(([label,x,run])=>buttons.push({x,y:436,w:160,h:64,label,run}));
+buttons.push({x:6,y:436,w:121,h:64,label:'Space',run:()=>setName(myName+' ')},
+  {x:133,y:436,w:121,h:64,label:'Delete',run:()=>setName(myName.slice(0,-1))},
+  {x:260,y:436,w:121,h:64,get label(){return micOn?'Mic on':'Mic off'},run:()=>toggleMic()},
+  {x:387,y:436,w:119,h:64,label:'Close',run:()=>panel.visible=false});
 function drawPanel(){
   const x=pc.getContext('2d');x.fillStyle='#173b2c';x.fillRect(0,0,512,512);
   x.textAlign='center';x.textBaseline='middle';x.font=`700 34px ${FONT}`;
@@ -493,7 +512,7 @@ function vrMenu(){
   const down=!!left?.profiles?.some(p=>p.includes('touch-plus'))&&!!left.gamepad?.buttons[7]?.pressed;
   if(down&&!menuHeld){
     panel.visible=!panel.visible;
-    const a=avatar.rotation.y;
+    const a=new THREE.Euler().setFromQuaternion(myLook,'YXZ').y;
     panel.position.copy(avatar.position).add(V(-Math.sin(a)*.7,0,-Math.cos(a)*.7));panel.rotation.y=a;
     panel.updateMatrixWorld();drawPanel();
   }
@@ -508,6 +527,60 @@ function vrMenu(){
 
 // redraw canvas text once the font has arrived
 document.fonts?.load(`700 34px 'Pixelify Sans'`).then(()=>{tags.forEach(t=>t.userData.draw());drawPanel()}).catch(()=>{});
+
+// voice chat: every pair of players has a direct audio call. You hear others right away;
+// your own mic stays off (a silent track is sent) until you turn it on.
+const AC=window.AudioContext||window.webkitAudioContext,ac=AC?new AC():null;
+const silent=ac?ac.createMediaStreamDestination().stream.getAudioTracks()[0]:null;
+const calls=new Map();let micStream=null,micOn=false,micBusy=false,voicePeer=null;
+const outTrack=()=>micStream?micStream.getAudioTracks()[0]:silent;
+['pointerdown','keydown','touchend'].forEach(n=>addEventListener(n,()=>ac?.state!=='running'&&ac?.resume()));
+function micLabel(note){
+  for(const id of['micStart','micBtn']){const b=document.getElementById(id);if(b)b.textContent=note||(micOn?'Mic: on':'Mic: off')}
+  drawPanel();
+}
+async function toggleMic(){
+  if(micBusy)return;micBusy=true;ac?.resume();let note='';
+  if(micOn){micStream.getTracks().forEach(t=>t.stop());micStream=null;micOn=false}
+  else try{
+    micStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+    micOn=true;
+  }catch{note='Mic blocked'}
+  for(const v of calls.values())v.call.peerConnection?.getSenders()[0]?.replaceTrack(outTrack()).catch(()=>{});
+  micBusy=false;micLabel(note);
+}
+for(const id of['micStart','micBtn']){const b=document.getElementById(id);if(b)b.onclick=()=>{toggleMic();b.blur()}}
+function hangUp(id){
+  const v=calls.get(id);if(!v)return;calls.delete(id);
+  v.gain?.disconnect();if(v.el)v.el.srcObject=null;v.call.close();
+}
+function track(call){
+  hangUp(call.peer);
+  const v={call,at:Date.now()};calls.set(call.peer,v);
+  call.on('stream',stream=>{
+    if(calls.get(call.peer)!==v||v.gain)return;
+    v.el=new Audio();v.el.muted=true;v.el.srcObject=stream;v.el.play().catch(()=>{}); // Chrome needs this to feed Web Audio
+    v.gain=ac.createGain();ac.createMediaStreamSource(stream).connect(v.gain);v.gain.connect(ac.destination);
+  });
+  const gone=()=>{if(calls.get(call.peer)===v)hangUp(call.peer)};
+  call.on('close',gone);call.on('error',gone);
+}
+function voiceTick(){
+  const peer=room?.peer;if(!ac||!peer?.open)return;
+  if(peer!==voicePeer){ // first run, or the connection restarted
+    [...calls.keys()].forEach(hangUp);voicePeer=peer;
+    peer.on('call',call=>{call.answer(new MediaStream([outTrack()]));track(call)});
+  }
+  const now=Date.now();
+  for(const{peer:id,presence}of room.peers()){
+    let v=calls.get(id);
+    if(!v&&peer.id>id){const call=peer.call(id,new MediaStream([outTrack()]));if(call){track(call);v=calls.get(id)}}
+    if(!v)continue;v.at=now;
+    const p=presence.m?.p;
+    if(v.gain&&nums(p,3))v.gain.gain.value=THREE.MathUtils.clamp(1-(avatar.position.distanceTo(V().fromArray(p))-2)/14,0,1);
+  }
+  for(const[id,v]of calls)if(now-v.at>15000)hangUp(id);
+}
 
 let last=0;
 R.setAnimationLoop((t,frame)=>{
@@ -527,7 +600,12 @@ R.setAnimationLoop((t,frame)=>{
     locomote(dt,head);
     avatar.position.copy(head).applyMatrix4(rig.matrixWorld);
     const e=new THREE.Euler().setFromQuaternion(rig.quaternion.clone().multiply(new THREE.Quaternion().copy(pose.transform.orientation)),'YXZ');
-    avatar.rotation.set(0,e.y,0);
+    myLook.setFromEuler(e);
+    let d=turnTo(bodyYaw,e.y);
+    bodyYaw+=d*Math.min(1,1.5*dt);d=turnTo(bodyYaw,e.y);
+    if(Math.abs(d)>.8)bodyYaw+=d-Math.sign(d)*.8;
+    avatar.rotation.set(0,bodyYaw,0);avatar.updateMatrixWorld(true);
+    if(rigged)turnHead(rigged,myLook);
     inVR=true;pose_arms();showHead(false);
   }else if(!R.xr.isPresenting){
     flat(dt,t);
@@ -536,6 +614,7 @@ R.setAnimationLoop((t,frame)=>{
   }
   if(pose)vrMenu();
   network(t,dt);
+  voiceTick();
   R.render(scene,cam);
 });
 
