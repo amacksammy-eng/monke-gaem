@@ -32,13 +32,18 @@ button:disabled{opacity:.6}
 *{font-family:'Pixelify Sans',system-ui,sans-serif!important;text-shadow:-1px -1px 0 #000,1px -1px 0 #000,-1px 1px 0 #000,1px 1px 0 #000}
 button,#name,#jump,#go,#flatGo,#menuBtn{color:#fff!important}
 #name{background:#0e241a;border:2px solid #fff4d6;border-radius:6px}
+#ui{display:none}
+#msg{margin:0;max-width:28em}
+#who{position:fixed;z-index:2;margin:0;pointer-events:none;font-size:.95rem;color:#fff;left:calc(10px + env(safe-area-inset-left,0px));top:calc(56px + env(safe-area-inset-top,0px))}
+#menu{top:calc(84px + env(safe-area-inset-top,0px))}
 </style>
 </head>
 <body>
+<p id="who">Connecting to other players…</p>
 <button id="menuBtn" aria-expanded="false">Menu</button>
 <div id="menu" hidden><label>Name <input id="name" maxlength="12" autocomplete="off" placeholder="Your name"></label><div id="colors"></div><button id="micBtn">Mic: off</button></div>
-<div id="start"><h2>Monke Baseplate</h2><button id="go" disabled>Play in VR</button><button id="flatGo">Play on PC / Mobile</button><button id="micStart">Mic: off</button><p id="vrNote">Checking for a headset…</p></div>
-<div id="ui"><h1>Monke Baseplate</h1><p id="msg">WASD to move, Space to jump, Shift to run. Click to lock the mouse, Esc to free it.</p><p id="who">Connecting to other players…</p></div>
+<div id="start"><h2>Monke Baseplate</h2><p id="msg">WASD to move, Space to jump, Shift to run. Click to lock the mouse, Esc to free it.</p><button id="go" disabled>Play in VR</button><button id="flatGo">Play on PC / Mobile</button><button id="micStart">Mic: off</button><p id="vrNote">Checking for a headset…</p></div>
+<div id="ui"></div>
 <div id="pad"><div id="stick"><div id="knob"></div></div><button id="jump">Jump</button></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Reflector.js"></script>
@@ -695,8 +700,8 @@ else navigator.xr.isSessionSupported('immersive-vr').then(ok=>{
 go.onclick=async()=>{
   try{
     const s=await navigator.xr.requestSession('immersive-vr',{requiredFeatures:['local-floor']});
-    await R.xr.setSession(s);reset();ui.hidden=true;start.hidden=true;menu.hidden=menuBtn.hidden=true;pad.style.display='none';
-    s.addEventListener('end',()=>{ui.hidden=false;start.hidden=false;menuBtn.hidden=false;panel.visible=laser.visible=false;pad.style.display=padShown;rig.rotation.set(0,0,0);reset()});
+    await R.xr.setSession(s);reset();ui.hidden=true;document.getElementById('who').hidden=true;start.hidden=true;menu.hidden=menuBtn.hidden=true;pad.style.display='none';
+    s.addEventListener('end',()=>{ui.hidden=false;document.getElementById('who').hidden=false;start.hidden=false;menuBtn.hidden=false;panel.visible=laser.visible=false;pad.style.display=padShown;rig.rotation.set(0,0,0);reset()});
   }catch(e){vrNote.textContent='Could not start VR: '+e.message}
 };
 addEventListener('resize',()=>{if(R.xr.isPresenting)return;cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();R.setSize(innerWidth,innerHeight)});
