@@ -246,7 +246,7 @@ function flat(dt,t){
 let inVR=false;
 function showHead(on){
   if(!rigged)return;
-  rigged.head.scale.setScalar(on?1:.001);avatar.updateMatrixWorld(true);
+  rigged.head.scale.setScalar(on?1:.001);myBubble.visible=on&&meTalking;avatar.updateMatrixWorld(true);
   rigged.meshes.forEach(m=>m.skeleton.update());
 }
 const reflect=mirror.onBeforeRender;
@@ -505,11 +505,12 @@ function vrPress(c){
   const b=buttons.find(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);
   if(b){b.run();drawPanel()}
 }
-let menuHeld=false;
+let menuHeld=false,yStart=0;
 function vrMenu(){
-  // the left menu button: Quest Touch Plus controllers report it as button 7
-  const left=hands.find(h=>h.src?.handedness==='left')?.src;
-  const down=!!left?.profiles?.some(p=>p.includes('touch-plus'))&&!!left.gamepad?.buttons[7]?.pressed;
+  // hold Y on the left controller for one second (button 5)
+  const y=hands.find(h=>h.src?.handedness==='left')?.src.gamepad?.buttons[5]?.pressed;
+  if(!y)yStart=0;else yStart||=performance.now();
+  const down=!!yStart&&performance.now()-yStart>=1000; // stays true until released, so it toggles once
   if(down&&!menuHeld){
     panel.visible=!panel.visible;
     const a=new THREE.Euler().setFromQuaternion(myLook,'YXZ').y;
@@ -541,10 +542,10 @@ function micLabel(note){
 }
 async function toggleMic(){
   if(micBusy)return;micBusy=true;ac?.resume();let note='';
-  if(micOn){micStream.getTracks().forEach(t=>t.stop());micStream=null;micOn=false}
+  if(micOn){micStream.getTracks().forEach(t=>t.stop());micStream=null;micOn=false;myMeter?.source.disconnect();myMeter=null;meTalking=false}
   else try{
     micStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-    micOn=true;
+    micOn=true;myMeter=meter(ac.createMediaStreamSource(micStream));
   }catch{note='Mic blocked'}
   for(const v of calls.values())v.call.peerConnection?.getSenders()[0]?.replaceTrack(outTrack()).catch(()=>{});
   micBusy=false;micLabel(note);
@@ -560,12 +561,32 @@ function track(call){
   call.on('stream',stream=>{
     if(calls.get(call.peer)!==v||v.gain)return;
     v.el=new Audio();v.el.muted=true;v.el.srcObject=stream;v.el.play().catch(()=>{}); // Chrome needs this to feed Web Audio
-    v.gain=ac.createGain();ac.createMediaStreamSource(stream).connect(v.gain);v.gain.connect(ac.destination);
+    v.gain=ac.createGain();const source=ac.createMediaStreamSource(stream);source.connect(v.gain);v.meter=meter(source);v.gain.connect(ac.destination);
   });
   const gone=()=>{if(calls.get(call.peer)===v)hangUp(call.peer)};
   call.on('close',gone);call.on('error',gone);
 }
+function bubble(){
+  const c=document.createElement('canvas');c.width=c.height=16;const x=c.getContext('2d');
+  const art=['.....#......','....##...#..','...###....#.','######..#.#.','######..#.#.','######..#.#.','...###....#.','....##...#..','.....#......'];
+  const dots=color=>(dx,dy)=>{x.fillStyle=color;art.forEach((row,j)=>[...row].forEach((p,i)=>p==='#'&&x.fillRect(i+2+dx,j+3+dy,1,1)))};
+  const edge=dots('#000');for(const dx of[-1,0,1])for(const dy of[-1,0,1])edge(dx,dy);dots('#fff')(0,0);
+  const map=new THREE.CanvasTexture(c);map.magFilter=map.minFilter=THREE.NearestFilter;map.generateMipmaps=false;
+  const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map,transparent:true}));
+  sprite.scale.set(.2,.2,1);sprite.position.y=.36;sprite.visible=false;return sprite;
+}
+const myBubble=bubble();avatar.add(myBubble);let meTalking=false,myMeter=null;
+const samples=new Uint8Array(256);
+function meter(source){const a=ac.createAnalyser();a.fftSize=256;source.connect(a);return{source,a,until:0}}
+function speaking(m){
+  if(!m)return false;
+  m.a.getByteTimeDomainData(samples);
+  let sum=0;for(const v of samples)sum+=((v-128)/128)**2;
+  if(Math.sqrt(sum/samples.length)>.035)m.until=Date.now()+300; // stay lit between syllables
+  return Date.now()<m.until;
+}
 function voiceTick(){
+  meTalking=micOn&&speaking(myMeter);
   const peer=room?.peer;if(!ac||!peer?.open)return;
   if(peer!==voicePeer){ // first run, or the connection restarted
     [...calls.keys()].forEach(hangUp);voicePeer=peer;
@@ -576,6 +597,8 @@ function voiceTick(){
     let v=calls.get(id);
     if(!v&&peer.id>id){const call=peer.call(id,new MediaStream([outTrack()]));if(call){track(call);v=calls.get(id)}}
     if(!v)continue;v.at=now;
+    const o=others.get(id);
+    if(o){if(!o.bubble){o.bubble=bubble();o.group.add(o.bubble)}o.bubble.visible=speaking(v.meter)}
     const p=presence.m?.p;
     if(v.gain&&nums(p,3))v.gain.gain.value=THREE.MathUtils.clamp(1-(avatar.position.distanceTo(V().fromArray(p))-2)/14,0,1);
   }
@@ -602,8 +625,8 @@ R.setAnimationLoop((t,frame)=>{
     const e=new THREE.Euler().setFromQuaternion(rig.quaternion.clone().multiply(new THREE.Quaternion().copy(pose.transform.orientation)),'YXZ');
     myLook.setFromEuler(e);
     let d=turnTo(bodyYaw,e.y);
-    bodyYaw+=d*Math.min(1,1.5*dt);d=turnTo(bodyYaw,e.y);
-    if(Math.abs(d)>.8)bodyYaw+=d-Math.sign(d)*.8;
+    bodyYaw+=d*(1-Math.exp(-9*dt));d=turnTo(bodyYaw,e.y);
+    if(Math.abs(d)>1.2)bodyYaw+=d-Math.sign(d)*1.2; // only for very sudden turns
     avatar.rotation.set(0,bodyYaw,0);avatar.updateMatrixWorld(true);
     if(rigged)turnHead(rigged,myLook);
     inVR=true;pose_arms();showHead(false);
