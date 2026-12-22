@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Monke Baseplate</title>
 <meta name="claude:search" content="A WebXR virtual reality playground with Gorilla Tag style arm locomotion. Push off a pixel-grass baseplate with your hands as a rigged gorilla character and watch yourself in a large mirror. Also playable on PC with keyboard and mouse or on phones with touch controls, in third person with walk and jump animations. Multiplayer: people with the page open see each other move.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@700&display=swap">
 <style>
 :root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 html,body{margin:0;height:100%;overflow:hidden;background:#8fd0c8;font-family:system-ui,sans-serif}
@@ -28,6 +29,9 @@ button:disabled{opacity:.6}
 #name{width:100%;box-sizing:border-box;margin:6px 0 8px;font-size:16px;padding:6px}
 #start{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;background:#173b2ce6;color:#fff4d6;text-align:center;overflow:auto}
 #start[hidden]{display:none}#start h2{margin:0;font-size:2rem}#start button{width:min(280px,100%)}
+*{font-family:'Pixelify Sans',system-ui,sans-serif!important;text-shadow:-1px -1px 0 #000,1px -1px 0 #000,-1px 1px 0 #000,1px 1px 0 #000}
+button,#name,#jump,#go,#flatGo,#menuBtn{color:#fff!important}
+#name{background:#0e241a;border:2px solid #fff4d6;border-radius:6px}
 </style>
 </head>
 <body>
@@ -123,7 +127,16 @@ function loadMonke(group,done){new THREE.GLTFLoader().parse(bytes.buffer,'',gltf
   const basis=(y,z)=>{y=y.clone().normalize();z=z.clone().addScaledVector(y,-z.dot(y)).normalize();
     return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(y.clone().cross(z),y,z))};
   const arm=(u,l,w,side,S)=>{const a={u:bone(u),l:bone(l),w:bone(w),side};
-    a.grip=basis(V(0,0,-1),V(0,1,0)).multiply(basis(bone('f_middle_01_'+S).position,bone('thumb_01_'+S).position).invert());a.rest=[a.u,a.l,a.w].map(b=>b.quaternion.clone());return a};
+    a.grip=basis(V(0,0,-1),V(0,1,0)).multiply(basis(bone('f_middle_01_'+S).position,bone('thumb_01_'+S).position).invert());
+    const f=bone('f_index_01_'+S).position.clone().normalize(),t=bone('thumb_01_'+S).position;
+    const palm=f.clone().cross(t).normalize().multiplyScalar(-side);
+    a.fingers=[['f_index',1.2,1.4,1.2],['f_middle',1.2,1.4,1.2],['thumb',.5,.8,.8]].map(([name,...max])=>{
+      const joints=[1,2,3].map(n=>bone(name+'_0'+n+'_'+S));
+      const along=V(0,1,0).applyQuaternion(joints[0].quaternion);
+      const axis=along.cross(name==='thumb'?palm.clone().addScaledVector(f,.3):palm).normalize();
+      const rel=new THREE.Quaternion();
+      return joints.map((b,i)=>{rel.multiply(b.quaternion);return{bone:b,rest:b.quaternion.clone(),max:max[i],axis:axis.clone().applyQuaternion(rel.clone().invert())}});
+    });a.rest=[a.u,a.l,a.w].map(b=>b.quaternion.clone());return a};
   setupFur(meshes);
   done({head,meshes,arms:{
     left:arm('upper_arm.L','forearm.L','hand.L',-1,'L'),
@@ -144,6 +157,10 @@ function pose_arms(){
   avatar.updateMatrixWorld(true);
   for(const h of hands){
     const a=rigged.arms[h.src?.handedness];if(!a)continue;
+    const b=h.src.gamepad?.buttons||[],o=a.side<0?0:3;
+    const want=[b[0]?.value||0,b[1]?.value||0,[b[4],b[5]].some(x=>x?.pressed||x?.touched)?1:0];
+    want.forEach((v,i)=>myCurl[o+i]+=(v-myCurl[o+i])*.4);
+    curl(a,myCurl.slice(o,o+3));
     [a.u,a.l,a.w].forEach((b,i)=>b.quaternion.copy(a.rest[i]));a.u.updateMatrixWorld(true);
     const q=wq(h.c),target=h.mesh.position.clone().add(V(0,0,.08).applyQuaternion(q));
     const s=wp(a.u),A=s.distanceTo(wp(a.l)),B=wp(a.l).distanceTo(wp(a.w));
@@ -157,6 +174,8 @@ function pose_arms(){
   }
 }
 // screen play (PC and phone): move the body, animate the arms
+const myCurl=[0,0,0,0,0,0]; // left index, middle, thumb, then right
+function curl(a,v){a.fingers.forEach((joints,i)=>joints.forEach(j=>j.bone.quaternion.copy(j.rest).multiply(new THREE.Quaternion().setFromAxisAngle(j.axis,j.max*v[i]))))}
 function reach(a,target,group=avatar){
   [a.u,a.l,a.w].forEach((b,i)=>b.quaternion.copy(a.rest[i]));a.u.updateMatrixWorld(true);
   const s=wp(a.u),A=s.distanceTo(wp(a.l)),B=wp(a.l).distanceTo(wp(a.w));
@@ -203,6 +222,7 @@ function flat(dt,t){
       // in the air: push back, swing up and forward, then reach for the ground
       :V(a.side*.32,u>0?.75-.5*u:.75+.6*u,u>0?-.35+.6*u:-.35+.12*u);
     const paw=paws[a.side].lerp(goal,1-Math.exp(-18*dt));
+    curl(a,[0,0,0]);myCurl.fill(0);
     reach(a,V(paw.x,paw.y-.49,paw.z).applyAxisAngle(V(0,1,0),facing).add(V(body.x,body.y+.29,body.z)));
   }
   showHead(true);
@@ -214,7 +234,7 @@ function flat(dt,t){
 let inVR=false;
 function showHead(on){
   if(!rigged)return;
-  rigged.head.scale.setScalar(on?1:.001);myTag.visible=on;avatar.updateMatrixWorld(true);
+  rigged.head.scale.setScalar(on?1:.001);avatar.updateMatrixWorld(true);
   rigged.meshes.forEach(m=>m.skeleton.update());
 }
 const reflect=mirror.onBeforeRender;
@@ -366,7 +386,7 @@ function network(t,dt){
   if(t-lastSend>50){
     lastSend=t;avatar.updateMatrixWorld(true);
     const arm=a=>round([...wp(a.w).toArray(),...wq(a.w).toArray()]);
-    room.presence({m:{p:round(avatar.position.toArray()),q:round(avatar.quaternion.toArray()),c:colorIndex,n:myName,l:arm(rigged.arms.left),r:arm(rigged.arms.right)}}).catch(()=>{});
+    room.presence({m:{p:round(avatar.position.toArray()),q:round(avatar.quaternion.toArray()),c:colorIndex,n:myName,f:round(myCurl),l:arm(rigged.arms.left),r:arm(rigged.arms.right)}}).catch(()=>{});
   }
   const here=new Set();
   for(const peer of room.peers()){
@@ -389,6 +409,7 @@ function network(t,dt){
       const a=o.rig.arms[side];
       reach(a,o[key].lerp(V().fromArray(m[key]),k),o.group);
       setWorldQ(a.w,new THREE.Quaternion().fromArray(m[key],3));
+      if(nums(m.f,6))curl(a,m.f.slice(key==='l'?0:3).map(v=>THREE.MathUtils.clamp(v,0,1)));
     }
   }
   for(const[id,o]of others)if(!here.has(id)){scene.remove(o.group);others.delete(id)}
@@ -398,16 +419,21 @@ function network(t,dt){
 
 // names and the menu (HTML on screens, a floating panel in VR)
 let myName='';try{myName=(localStorage.getItem('monkeName')||'').slice(0,12)}catch{}
+const FONT="'Pixelify Sans', system-ui, sans-serif",tags=[];
+function outlined(x,text,px,py){x.lineJoin='round';x.lineWidth=5;x.strokeStyle='#000';x.strokeText(text,px,py);x.fillStyle='#fff';x.fillText(text,px,py)}
 function nameTag(){
   const c=document.createElement('canvas');c.width=256;c.height=64;
-  const tex=new THREE.CanvasTexture(c),sprite=new THREE.Sprite(new THREE.SpriteMaterial({map:tex}));
-  sprite.scale.set(.44,.11,1);sprite.position.y=.4;
-  sprite.userData.set=name=>{
-    if(sprite.userData.name===name)return;sprite.userData.name=name;
-    const x=c.getContext('2d');x.clearRect(0,0,256,64);x.font='bold 34px system-ui';x.textAlign='center';
-    x.lineWidth=6;x.strokeStyle='#000';x.strokeText(name,128,44);x.fillStyle='#fff';x.fillText(name,128,44);tex.needsUpdate=true;
+  const tex=new THREE.CanvasTexture(c);
+  const tag=new THREE.Mesh(new THREE.PlaneGeometry(.13,.0325),new THREE.MeshBasicMaterial({map:tex,transparent:true,depthWrite:false}));
+  tag.position.set(.08,-.177,-.04);tag.rotation.y=Math.PI;
+  const draw=()=>{
+    const x=c.getContext('2d'),name=tag.userData.name||'';x.clearRect(0,0,256,64);x.textAlign='center';x.textBaseline='middle';
+    let size=48;do{x.font=`700 ${size}px ${FONT}`;size-=2}while(size>16&&x.measureText(name).width>240);
+    outlined(x,name,128,34);tex.needsUpdate=true;
   };
-  return sprite;
+  tag.userData.set=name=>{if(tag.userData.name!==name){tag.userData.name=name;draw()}};
+  tag.userData.draw=draw;tags.push(tag);
+  return tag;
 }
 const myTag=nameTag();avatar.add(myTag);myTag.userData.set(myName);
 const nameBox=document.getElementById('name'),menu=document.getElementById('menu'),menuBtn=document.getElementById('menuBtn');
@@ -438,12 +464,12 @@ COLORS.forEach((c,i)=>buttons.push({x:i*64+4,y:84,w:56,h:56,fill:c[1],run:()=>se
   .forEach(([label,x,run])=>buttons.push({x,y:436,w:160,h:64,label,run}));
 function drawPanel(){
   const x=pc.getContext('2d');x.fillStyle='#173b2c';x.fillRect(0,0,512,512);
-  x.textAlign='center';x.textBaseline='middle';x.font='bold 34px system-ui';
-  x.fillStyle='#fff4d6';x.fillText(myName||'Type your name',256,40);
+  x.textAlign='center';x.textBaseline='middle';x.font=`700 34px ${FONT}`;
+  outlined(x,myName||'Type your name',256,40);
   buttons.forEach(b=>{
     x.fillStyle=b.fill||'#fff4d6';x.fillRect(b.x,b.y,b.w,b.h);
     if(b.fill===COLORS[colorIndex][1]){x.strokeStyle='#fff';x.lineWidth=5;x.strokeRect(b.x,b.y,b.w,b.h)}
-    if(b.label){x.fillStyle='#173b2c';x.fillText(b.label,b.x+b.w/2,b.y+b.h/2)}
+    if(b.label)outlined(x,b.label,b.x+b.w/2,b.y+b.h/2);
   });
   ptex.needsUpdate=true;
 }
@@ -461,9 +487,9 @@ function vrPress(c){
 }
 let menuHeld=false;
 function vrMenu(){
-  // left Y, or a menu button on headsets that pass it to web pages
-  const pad=hands.find(h=>h.src?.handedness==='left')?.src.gamepad;
-  const down=!!pad&&pad.buttons.some((b,i)=>i>=5&&b.pressed);
+  // the left menu button: Quest Touch Plus controllers report it as button 7
+  const left=hands.find(h=>h.src?.handedness==='left')?.src;
+  const down=!!left?.profiles?.some(p=>p.includes('touch-plus'))&&!!left.gamepad?.buttons[7]?.pressed;
   if(down&&!menuHeld){
     panel.visible=!panel.visible;
     const a=avatar.rotation.y;
@@ -478,6 +504,9 @@ function vrMenu(){
     laser.scale.z=aimAt(right.c)?.distance||1;
   }
 }
+
+// redraw canvas text once the font has arrived
+document.fonts?.load(`700 34px 'Pixelify Sans'`).then(()=>{tags.forEach(t=>t.userData.draw());drawPanel()}).catch(()=>{});
 
 let last=0;
 R.setAnimationLoop((t,frame)=>{
