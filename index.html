@@ -419,16 +419,17 @@ function network(t,dt){
 
 // names and the menu (HTML on screens, a floating panel in VR)
 let myName='';try{myName=(localStorage.getItem('monkeName')||'').slice(0,12)}catch{}
+if(!myName.trim())myName='MONKE'+Math.floor(1000+Math.random()*9000);
 const FONT="'Pixelify Sans', system-ui, sans-serif",tags=[];
 function outlined(x,text,px,py){x.lineJoin='round';x.lineWidth=5;x.strokeStyle='#000';x.strokeText(text,px,py);x.fillStyle='#fff';x.fillText(text,px,py)}
 function nameTag(){
   const c=document.createElement('canvas');c.width=256;c.height=64;
   const tex=new THREE.CanvasTexture(c);
-  const tag=new THREE.Mesh(new THREE.PlaneGeometry(.13,.0325),new THREE.MeshBasicMaterial({map:tex,transparent:true,depthWrite:false}));
-  tag.position.set(.08,-.177,-.04);tag.rotation.y=Math.PI;
+  const tag=new THREE.Mesh(new THREE.PlaneGeometry(.255,.064),new THREE.MeshBasicMaterial({map:tex,transparent:true,depthWrite:false}));
+  tag.position.set(.062,-.175,-.071);tag.rotation.y=Math.PI;
   const draw=()=>{
     const x=c.getContext('2d'),name=tag.userData.name||'';x.clearRect(0,0,256,64);x.textAlign='center';x.textBaseline='middle';
-    let size=48;do{x.font=`700 ${size}px ${FONT}`;size-=2}while(size>16&&x.measureText(name).width>240);
+    let size=58;do{x.font=`700 ${size}px ${FONT}`;size-=2}while(size>16&&x.measureText(name).width>240);
     outlined(x,name,128,34);tex.needsUpdate=true;
   };
   tag.userData.set=name=>{if(tag.userData.name!==name){tag.userData.name=name;draw()}};
